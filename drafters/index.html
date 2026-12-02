@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pokémon Draft League</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--text:#1d2330;--muted:#6b7385;--line:#dfe3ea;--accent:#d93a3a;--ok:#2a9d5c}
+@media (prefers-color-scheme:dark){:root{--bg:#14171d;--card:#1e222b;--text:#e8ebf1;--muted:#98a0b1;--line:#333a47;--accent:#ef5350;--ok:#43b97a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:0 0 12px} h2{font-size:16px;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+input,button{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+button{cursor:pointer;background:var(--accent);color:#fff;border:0}
+button.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
+button:disabled{opacity:.4;cursor:not-allowed}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.grid{display:grid;grid-template-columns:2fr 1fr;gap:14px}
+@media (max-width:800px){.grid{grid-template-columns:1fr}}
+.muted{color:var(--muted)} .err{color:var(--accent);min-height:1.2em}
+.banner{padding:10px 14px;border-radius:10px;background:var(--accent);color:#fff;font-weight:600}
+.banner.wait{background:var(--card);color:var(--text);border:1px solid var(--line)}
+#mons{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;max-height:520px;overflow:auto}
+.mon{display:flex;justify-content:space-between;gap:6px;text-align:left;background:var(--bg);color:var(--text);border:1px solid var(--line)}
+.mon b{color:var(--accent)} .mon:disabled{opacity:.35}
+.team{border-top:1px solid var(--line);padding:8px 0} .team:first-child{border:0}
+.team.now{outline:2px solid var(--accent);border-radius:8px;padding:8px}
+.pill{display:inline-block;background:var(--bg);border:1px solid var(--line);border-radius:99px;padding:1px 8px;margin:2px 2px 0 0;font-size:13px}
+textarea{width:100%;height:300px;font:13px/1.4 ui-monospace,monospace;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>Pokémon Draft League</h1>
+
+<!-- Entry -->
+<section id="entry" class="card">
+  <div class="row">
+    <input id="user" placeholder="Username" maxlength="20">
+    <input id="key" placeholder="Room key" maxlength="12" style="text-transform:uppercase">
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button onclick="enter('join')">Join room</button>
+    <button class="ghost" onclick="enter('create')">Create room (leave key blank for a random one)</button>
+  </div>
+  <p class="err" id="err"></p>
+</section>
+
+<!-- Room -->
+<section id="room" class="hidden">
+  <div class="card row" style="justify-content:space-between">
+    <div>Room <b id="rkey"></b> · You are <b id="rme"></b> <span class="muted" id="rstat"></span></div>
+    <button class="ghost" onclick="leave()">Leave</button>
+  </div>
+
+  <div id="lobby" class="card hidden">
+    <h2>Lobby</h2>
+    <div id="lobbyPlayers"></div>
+    <p class="muted">Share the room key with friends. Each player gets <span class="b"></span> points and 10 picks.</p>
+    <div class="row"><button id="startBtn" onclick="act('start')">Shuffle &amp; start draft</button></div>
+    <p class="err" id="err2"></p>
+  </div>
+
+  <div id="draft" class="hidden">
+    <div id="banner" class="banner"></div>
+    <p class="muted" id="orderLine"></p>
+    <div class="grid">
+      <div class="card">
+        <h2>Available Pokémon <span class="muted" id="availCount"></span></h2>
+        <div class="row" style="margin-bottom:8px">
+          <input id="search" placeholder="Search…" oninput="renderMons()">
+          <label class="muted"><input type="checkbox" id="afford" onchange="renderMons()"> only what I can afford</label>
+        </div>
+        <div id="mons"></div>
+        <p class="err" id="err3"></p>
+      </div>
+      <div>
+        <div class="card"><h2>Teams</h2><div id="teams"></div></div>
+        <div class="card"><h2>Recent picks</h2><div id="recent" class="muted"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="done" class="card hidden">
+    <h2>Draft complete — paste into Discord</h2>
+    <textarea id="exportBox" readonly></textarea>
+    <div class="row" style="margin-top:8px">
+      <button onclick="copyExport()">Copy</button>
+      <button class="ghost hidden" id="resetBtn" onclick="act('reset')">New draft in this room</button>
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let S = JSON.parse(localStorage.getItem('draftSession') || 'null'); // {key, username, token}
+let st = null, exported = false, timer = null;
+
+async function api(path, body) {
+  const r = await fetch('/api/' + path, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'Request failed');
+  return j;
+}
+
+async function enter(mode) {
+  $('err').textContent = '';
+  const username = $('user').value.trim(), key = $('key').value.trim().toUpperCase();
+  try {
+    let j;
+    if (mode === 'create') j = await api('room', {username, key});
+    else {
+      const old = S && S.key === key && S.username === username ? S.token : null;
+      j = await api('room/' + key + '/join', {username, token: old});
+    }
+    S = {key: j.key, username: j.username, token: j.token};
+    localStorage.setItem('draftSession', JSON.stringify(S));
+    start();
+  } catch (e) { $('err').textContent = e.message; }
+}
+
+function leave() { localStorage.removeItem('draftSession'); S = null; clearInterval(timer); location.reload(); }
+
+function start() {
+  $('entry').classList.add('hidden'); $('room').classList.remove('hidden');
+  $('rkey').textContent = S.key; $('rme').textContent = S.username;
+  poll(); timer = setInterval(poll, 2000);
+}
+
+async function poll() {
+  try { st = await api('room/' + S.key); render(); }
+  catch (e) { if (/not found/i.test(e.message)) leave(); }
+}
+
+async function act(what) {
+  try { await api(`room/${S.key}/${what}`, {token: S.token}); exported = false; poll(); }
+  catch (e) { $('err2').textContent = e.message; }
+}
+
+async function pickMon(name) {
+  $('err3').textContent = '';
+  try { await api(`room/${S.key}/pick`, {mon: name, token: S.token}); poll(); }
+  catch (e) { $('err3').textContent = e.message; poll(); }
+}
+
+const me = () => st.players.find(p => p.name === S.username);
+
+function render() {
+  const isHost = st.host === S.username;
+  $('rstat').textContent = isHost ? '(host)' : '';
+  $('lobby').classList.toggle('hidden', st.status !== 'lobby');
+  $('draft').classList.toggle('hidden', st.status === 'lobby');
+  $('done').classList.toggle('hidden', st.status !== 'done');
+  document.querySelector('.b').textContent = st.budget;
+
+  if (st.status === 'lobby') {
+    $('lobbyPlayers').innerHTML = st.players.map(p => `<span class="pill">${esc(p.name)}${p.name === st.host ? ' ★' : ''}</span>`).join('');
+    $('startBtn').classList.toggle('hidden', !isHost);
+    return;
+  }
+
+  const myTurn = st.current === S.username;
+  const b = $('banner');
+  if (st.status === 'drafting') {
+    b.className = 'banner' + (myTurn ? '' : ' wait');
+    const round = Math.floor(st.pick_number / st.order.length) + 1;
+    b.textContent = myTurn ? `Your pick! (Round ${round}, pick ${st.pick_number + 1}/${st.total})`
+                           : `Waiting for ${st.current}… (Round ${round}, pick ${st.pick_number + 1}/${st.total})`;
+  } else { b.className = 'banner'; b.textContent = 'Draft complete!'; }
+
+  $('orderLine').textContent = 'Draft order: ' + st.order.join(' → ') + '  (snake)';
+  renderMons();
+
+  $('teams').innerHTML = st.players.map(p => `
+    <div class="team ${p.name === st.current && st.status === 'drafting' ? 'now' : ''}">
+      <b>${esc(p.name)}</b> <span class="muted">${p.remaining} pts left · ${p.picks.length}/${st.rounds}</span><br>
+      ${p.picks.map(x => `<span class="pill">${esc(x.mon)} <b>${x.points}</b></span>`).join('')}
+    </div>`).join('');
+
+  $('recent').innerHTML = st.picks.slice(-8).reverse()
+    .map(x => `#${x.n} ${esc(x.player)} → ${esc(x.mon)} (${x.points})`).join('<br>') || 'None yet';
+
+  if (st.status === 'done') {
+    $('resetBtn').classList.toggle('hidden', !isHost);
+    if (!exported) { exported = true; api(`room/${S.key}/export`).then(j => $('exportBox').value = j.text); }
+  }
+}
+
+function renderMons() {
+  if (!st || st.status === 'lobby') return;
+  const q = $('search').value.toLowerCase(), m = me();
+  const myTurn = st.status === 'drafting' && st.current === S.username;
+  const list = st.available.filter(x => x.name.toLowerCase().includes(q) && (!$('afford').checked || x.points <= m.max_cost));
+  $('availCount').textContent = `(${st.available.length} left)`;
+  $('mons').innerHTML = list.map(x =>
+    `<button class="mon" ${myTurn && x.points <= m.max_cost ? '' : 'disabled'} data-n="${esc(x.name)}"><span>${esc(x.name)}</span><b>${x.points}</b></button>`).join('');
+  $('mons').querySelectorAll('button').forEach(btn => btn.onclick = () => pickMon(btn.dataset.n));
+}
+
+function copyExport() { $('exportBox').select(); navigator.clipboard.writeText($('exportBox').value); }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+if (S) { $('user').value = S.username; $('key').value = S.key; enter('join'); }
+</script>
+</body>
+</html>

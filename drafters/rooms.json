@@ -1,0 +1,17 @@
+{
+ "2X9BT": {
+  "key": "2X9BT",
+  "host": "Treehell",
+  "status": "lobby",
+  "players": [
+   {
+    "name": "Treehell",
+    "token": "88cf3ec1ed435dbf",
+    "picks": []
+   }
+  ],
+  "order": [],
+  "picks": [],
+  "pool": {}
+ }
+}
